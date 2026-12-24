@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>FABLE // Regime Desk (simulazione)</title>
+<meta name="claude:search" content="Dashboard di paper trading in stile terminale scuro con tema verde. Un modello nascosto di Markov a 4 regimi (trend up, trend down, chop, squeeze) filtra i prezzi di sette crypto e simula ingressi long e short con size half-Kelly su un wallet virtuale da 250 dollari. Si può passare tra dati simulati e un replay di candele reali; simile a un desk di trading quantitativo.">
 <style>
 :root{--bg:#06110d;--panel:#0a1a14;--line:#15402f;--g:#2ee67a;--r:#ff5c5c;--c:#27c4d6;--y:#f2b632;--mut:#6c8c7d;--tx:#d6f5e4}
 *{box-sizing:border-box;margin:0}
@@ -106,7 +107,7 @@ footer{margin-top:12px;color:var(--mut);font-size:11px}
 </div>
 
 <div class="ctl">
-  dati <select id="mode"><option value="sim">simulati</option><option value="live">Hyperliquid reale (sola lettura)</option></select>
+  dati <select id="mode"><option value="sim">simulati</option><option value="snap">Snapshot reale (candele 24h incorporate)</option><option value="live">Hyperliquid reale (sola lettura)</option></select>
   velocità <select id="spd"><option value="1000">1×</option><option value="400" selected>2.5×</option><option value="120">8×</option></select>
   <button id="pause">⏸ pausa</button><button id="reset">↻ reset</button>
 </div>
@@ -125,7 +126,7 @@ const $=id=>document.getElementById(id);
 const rnd=()=>{let u=0,v=0;while(!u)u=Math.random();v=Math.random();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)};
 const pdf=(x,m,s)=>Math.exp(-.5*((x-m)/s)**2)/s;
 const pick=p=>{let r=Math.random(),a=0;for(let i=0;i<p.length;i++){a+=p[i];if(r<a)return i}return p.length-1};
-let S,sel=0,timer,paused=false,MODE='sim',pollT;
+let S,sel=0,timer,paused=false,MODE='sim',SRC='sim',pollT;
 const HL='https://api.hyperliquid.xyz/info';
 const hl=b=>fetch(HL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json()});
 const prec=v=>v>=1000?v.toFixed(0):v>=10?v.toFixed(2):v.toFixed(4);
@@ -133,7 +134,9 @@ async function loadLive(){
   S.err=null;$('status').textContent='connessione a Hyperliquid…';
   try{
     const start=Date.now()-24*3600e3;
-    const data=await Promise.all(ASSETS.map(n=>hl({type:'candleSnapshot',req:{coin:n,interval:'5m',startTime:start}})));
+    let data;
+    if(SRC==='snap'){const j=await fetch('snapshot.json').then(r=>r.json());data=ASSETS.map(n=>j.candles[n].map(([t,c])=>({t,T:t+299999,c})));S.snapAt=j.fetched_at;}
+    else data=await Promise.all(ASSETS.map(n=>hl({type:'candleSnapshot',req:{coin:n,interval:'5m',startTime:start}})));
     S.a.forEach((a,i)=>{
       const c=data[i].filter(x=>x.T<Date.now()).map(x=>({t:x.t,c:+x.c}));
       const rets=[];for(let k=1;k<c.length;k++)rets.push(Math.log(c[k].c/c[k-1].c));
@@ -142,8 +145,8 @@ async function loadLive(){
       a.q=rets.map((r,k)=>({t:c[k+1].t,r,p:c[k+1].c}));
       a.p0=a.price=c[0].c;a.lastT=c[c.length-1].t;
     });
-    clearInterval(pollT);pollT=setInterval(poll,30000);poll();
-  }catch(e){S.err='Hyperliquid non raggiungibile ('+e.message+')';render();}
+    if(SRC==='live'){clearInterval(pollT);pollT=setInterval(poll,30000);poll();}
+  }catch(e){S.err=SRC==='snap'?'snapshot non caricato':'Hyperliquid non raggiungibile da questa pagina (rete bloccata nel browser): prova la modalità «Snapshot reale»';render();}
 }
 async function poll(){
   if(MODE!=='live')return;
@@ -221,7 +224,7 @@ function spark(arr,c){
 }
 function render(){
   $('clk').textContent=clock().join(':');
-  if(MODE==='live'){const rem=Math.max(...S.a.map(a=>a.q?a.q.length:0));$('status').textContent=S.err?'⚠ '+S.err:rem>1?'replay ultime 24h su dati reali · '+rem+' candele rimaste':'● LIVE · segue le candele 5m chiuse';}else $('status').textContent='';
+  if(MODE==='live'){const rem=Math.max(...S.a.map(a=>a.q?a.q.length:0));$('status').textContent=S.err?'⚠ '+S.err:rem>1?'replay ultime 24h su dati reali · '+rem+' candele rimaste':SRC==='snap'?'replay concluso · snapshot del '+new Date(S.snapAt).toLocaleString('it-IT'):'● LIVE · segue le candele 5m chiuse';}else $('status').textContent='';
   $('eq').textContent='$'+S.eq.toFixed(2);
   const pc=(S.eq/START-1)*100;$('eqsub').textContent='da $'+START+' · '+(pc>=0?'+':'')+pc.toFixed(1)+'%';
   $('eq').style.color=pc>=0?'var(--g)':'var(--r)';
@@ -249,9 +252,9 @@ function start(){clearInterval(timer);timer=setInterval(()=>{if(!paused)step()},
 $('spd').onchange=start;
 $('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'▶ riprendi':'⏸ pausa'};
 function setMode(m){
-  MODE=m;clearInterval(pollT);init();
-  $('badge').textContent=m==='live'?'PAPER TRADING · PREZZI REALI HYPERLIQUID · SOLA LETTURA · NESSUN ORDINE':'SIMULAZIONE · PAPER TRADING · DATI SINTETICI';
-  if(m==='live'){render();loadLive();}else{for(let i=0;i<30;i++)step();render();}
+  MODE=m==='sim'?'sim':'live';SRC=m;clearInterval(pollT);init();
+  $('badge').textContent=m==='live'?'PAPER TRADING · PREZZI REALI HYPERLIQUID · SOLA LETTURA · NESSUN ORDINE':m==='snap'?'PAPER TRADING · SNAPSHOT DI CANDELE REALI HYPERLIQUID · NESSUN ORDINE':'SIMULAZIONE · PAPER TRADING · DATI SINTETICI';
+  if(m!=='sim'){render();loadLive();}else{for(let i=0;i<30;i++)step();render();}
 }
 $('mode').onchange=e=>setMode(e.target.value);
 $('reset').onclick=()=>setMode(MODE);
