@@ -56,6 +56,12 @@
   .modal.show{display:flex}
   .modal .box{background:var(--panel);padding:18px;border-radius:12px;display:flex;gap:10px}
   .modal .box button{font-size:2.6rem;padding:4px 14px;line-height:1.1;font-family:"Segoe UI Symbol","Noto Sans Symbols 2","DejaVu Sans",sans-serif}
+  .clock{width:var(--bs);display:none;justify-content:space-between;align-items:center;background:var(--panel);
+         border-radius:8px;padding:6px 12px;font-variant-numeric:tabular-nums}
+  .clock.on{display:flex}
+  .clock .t{font-size:1.5rem;font-weight:700}
+  .clock.act{background:#3d3a2a;box-shadow:inset 0 0 0 2px var(--accent)}
+  .clock.low .t{color:#ff6b5b}
   .chk-line{justify-content:flex-start}
 </style>
 </head>
@@ -63,7 +69,9 @@
 <div class="app">
   <div class="boardwrap">
     <div id="status">Caricamento…</div>
+    <div id="clockTop" class="clock"></div>
     <div id="board" class="board"></div>
+    <div id="clockBot" class="clock"></div>
   </div>
   <div class="panel">
     <h1>♞ Scacchi <span>Maestro</span></h1>
@@ -80,6 +88,17 @@
           <option value="3" selected>3 · Medio</option>
           <option value="4">4 · Forte</option>
           <option value="5">5 · Campione</option>
+        </select></label>
+      <label>Tempo
+        <select id="tc">
+          <option value="0">Nessun limite</option>
+          <option value="1+0">1 min</option>
+          <option value="3+0">3 min</option>
+          <option value="3+2">3 min + 2 s</option>
+          <option value="5+0">5 min</option>
+          <option value="10+0">10 min</option>
+          <option value="15+10">15 min + 10 s</option>
+          <option value="30+0">30 min</option>
         </select></label>
       <button id="newgame" class="primary">Nuova partita</button>
     </fieldset>
@@ -622,6 +641,7 @@ mkWorker();
 
 // ---- stato
 let moves=[],sans=[],mode='cpu',human=0,level=3,orient=0,selected=null,legal=[],last=null,over=false,busy=false,hint=null,promoMoves=null;
+let tctl=false,times=[0,0],inc=0,lastT=performance.now(),flagged=null,snaps=[];
 
 function newGame(){
   cancelAll(); busy=false;
@@ -629,9 +649,35 @@ function newGame(){
   let c=$('color').value; if(c==='r')c=Math.random()<.5?'w':'b';
   human=c==='w'?0:1; orient=(mode==='cpu'&&human===1)?1:0;
   moves=[];sans=[];selected=null;last=null;over=false;hint=null;
+  const tc=$('tc').value; tctl=tc!=='0'; flagged=null;snaps=[];
+  if(tctl){const [mn,ic]=tc.split('+').map(Number);times=[mn*60000,mn*60000];inc=ic*1000;}
+  lastT=performance.now();
   E.setFen(START);E.newGame();legal=E.legalMoves();
   render();maybeCpu();
 }
+function fmt(ms){
+  ms=Math.max(0,ms);const s=ms/1000;
+  if(s<20)return s.toFixed(1);
+  const m=Math.floor(s/60),r=Math.floor(s%60);return m+':'+String(r).padStart(2,'0');
+}
+function updateClocks(){
+  const top=$('clockTop'),bot=$('clockBot');
+  top.classList.toggle('on',tctl);bot.classList.toggle('on',tctl);
+  if(!tctl)return;
+  const ct=orient?0:1,cb=1-ct,turn=E.turn(),run=!over&&flagged==null&&moves.length>=2;
+  for(const [el,c] of [[top,ct],[bot,cb]]){
+    el.innerHTML=`<span>${c?'Nero':'Bianco'}${mode==='cpu'?(c===human?' (tu)':' (computer)'):''}</span><span class="t">${fmt(times[c])}</span>`;
+    el.classList.toggle('act',run&&turn===c);
+    el.classList.toggle('low',times[c]<10000);
+  }
+}
+setInterval(()=>{
+  const now=performance.now(),dt=now-lastT;lastT=now;
+  if(!tctl||over||flagged!=null||moves.length<2)return;
+  const t=E.turn();times[t]-=dt;
+  if(times[t]<=0){times[t]=0;flagged=t;cancelAll();busy=false;render();return;}
+  updateClocks();
+},100);
 function pcColor(p){return p>0?0:1;}
 function render(){
   const b=$('board'); let h='';
@@ -653,7 +699,7 @@ function render(){
   }
   h+=arrowSvg();
   b.innerHTML=h;
-  renderMoves();renderStatus();
+  renderMoves();renderStatus();updateClocks();
   $('undo').disabled=!moves.length||(mode==='cpu'&&busy&&false);
   const hb=!over&&!busy&&(mode==='two'||E.turn()===human);
   $('hintQuick').disabled=!hb;$('hintChamp').disabled=!hb;
@@ -682,7 +728,8 @@ const ENDMSG={stallo:'Stallo — patta',cinquanta:'Patta per la regola delle 50 
 function renderStatus(){
   const s=$('status'),st=E.status(),t=E.turn();
   s.className='';
-  if(st==='matto'){over=true;s.className='end';s.textContent='Scacco matto! Vince il '+(t?'Bianco':'Nero')+'.';}
+  if(flagged!=null){over=true;s.className='end';s.textContent='Tempo scaduto! Vince il '+(flagged?'Bianco':'Nero')+'.';}
+  else if(st==='matto'){over=true;s.className='end';s.textContent='Scacco matto! Vince il '+(t?'Bianco':'Nero')+'.';}
   else if(st){over=true;s.className='end';s.textContent=ENDMSG[st];}
   else {
     over=false;
@@ -696,7 +743,9 @@ function renderStatus(){
   }
 }
 function play(m){
+  snaps.push(times.slice());const mover=E.turn();
   const sn=E.san(m);E.make(m);moves.push(m);sans.push(sn);last=m;selected=null;hint=null;
+  if(tctl&&moves.length>2)times[mover]+=inc;
   legal=E.legalMoves();
   $('hintbox').textContent='Chiedi un suggerimento: apparirà una freccia sulla scacchiera.';
   render();maybeCpu();
@@ -770,6 +819,8 @@ function undo(){
   cancelAll();busy=false;
   do{E.unmake();moves.pop();sans.pop();}while(moves.length&&mode==='cpu'&&E.turn()!==human);
   last=moves.length?moves[moves.length-1]:null;
+  if(tctl){times=snaps[moves.length].slice();snaps.length=moves.length;}
+  flagged=null;lastT=performance.now();
   selected=null;hint=null;over=false;legal=E.legalMoves();
   render();maybeCpu();
 }
