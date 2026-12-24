@@ -63,6 +63,12 @@
   .clock .t{font-size:1.5rem;font-weight:700}
   .clock.act{background:#3d3a2a;box-shadow:inset 0 0 0 2px var(--accent)}
   .clock.low .t{color:#ff6b5b}
+  #moves .mv{cursor:pointer;border-radius:3px;padding:0 3px} #moves .mv:hover{background:#4a443d}
+  #moves .inacc{color:#e6c34a} #moves .err{color:#f0883e} #moves .blun{color:#ff5b5b}
+  #moves .vw{background:#554a30;color:var(--accent);font-weight:700}
+  #anaOut{font-size:.86rem;line-height:1.5;color:var(--muted)} #anaOut b{color:var(--text)}
+  #anaOut svg{width:100%;height:64px;display:block;margin-top:6px;border-radius:6px;cursor:pointer}
+  .nav button{padding:6px 0}
   .chk-line{justify-content:flex-start}
 </style>
 </head>
@@ -121,7 +127,13 @@
     </div>
     <label class="chk-line"><input type="checkbox" id="showLegal" checked> Mostra mosse legali</label>
     <label class="chk-line"><input type="checkbox" id="sound" checked> Suoni</label>
+    <div class="row nav"><button id="nFirst" title="Inizio">⏮</button><button id="nPrev" title="Indietro">◀</button><button id="nNext" title="Avanti">▶</button><button id="nLast" title="Posizione attuale">⏭</button></div>
     <div id="moves"></div>
+    <fieldset>
+      <legend>Analisi della partita</legend>
+      <button id="anaBtn">🔍 Analizza partita</button>
+      <div id="anaOut">Valuta ogni mossa, segnala imprecisioni ed errori e calcola la precisione. Clicca una mossa per rivederla.</div>
+    </fieldset>
   </div>
 </div>
 <div id="pgnModal" class="modal"><div class="box" style="flex-direction:column;width:min(92vw,480px)">
@@ -576,7 +588,7 @@ function search(o){
   for(let i=0;i<hist.length;i++)hist[i]>>=2;
   const root=legalMoves();
   if(!root.length)return null;
-  if(root.length===1)return {move:root[0],score:0,depth:0,pv:[san(root[0])],nodes:0};
+  if(root.length===1&&!o.full)return {move:root[0],score:0,depth:0,pv:[san(root[0])],nodes:0};
   if(o.noise){
     let best=root[0],bestS=-1e9,realS=0,done=0;
     const order=root.slice().sort(()=>Math.random()-.5);
@@ -640,12 +652,12 @@ function mkWorker(){
   }catch(err){worker=null;}
 }
 function cancelAll(){
-  pending={};
+  pending={};anaTok++;analyzing=false;
   if(worker){worker.terminate();mkWorker();}
 }
-function think(opts,cb){
+function think(opts,cb,prefix){
   const id=++reqId; pending[id]=cb;
-  if(worker){ worker.postMessage({id,fen:START,moves:moves.slice(),opts}); }
+  if(worker){ worker.postMessage({id,fen:START,moves:moves.slice(0,prefix==null?moves.length:prefix),opts}); }
   else setTimeout(()=>{ // ripiego: stesso thread
     if(!pending[id])return;
     const r=E.search(opts); delete pending[id]; cb(r);
@@ -655,10 +667,10 @@ mkWorker();
 
 // ---- stato
 let moves=[],sans=[],mode='cpu',human=0,level=3,orient=0,selected=null,legal=[],last=null,over=false,busy=false,hint=null,promoMoves=null;
-let tcs='0',tctl=false,times=[0,0],inc=0,lastT=performance.now(),flagged=null,snaps=[];
+let viewing=null,ana=null,analyzing=false,anaTok=0,anaMsg='',tcs='0',tctl=false,times=[0,0],inc=0,lastT=performance.now(),flagged=null,snaps=[];
 
 function newGame(){
-  cancelAll(); busy=false;
+  cancelAll(); busy=false;viewing=null;ana=null;anaMsg='';
   mode=$('mode').value; level=+$('level').value;
   let c=$('color').value; if(c==='r')c=Math.random()<.5?'w':'b';
   human=c==='w'?0:1; orient=(mode==='cpu'&&human===1)?1:0;
@@ -678,7 +690,7 @@ function updateClocks(){
   const top=$('clockTop'),bot=$('clockBot');
   top.classList.toggle('on',tctl);bot.classList.toggle('on',tctl);
   if(!tctl)return;
-  const ct=orient?0:1,cb=1-ct,turn=E.turn(),run=!over&&flagged==null&&moves.length>=2;
+  const ct=orient?0:1,cb=1-ct,turn=moves.length&1,run=!over&&flagged==null&&moves.length>=2;
   for(const [el,c] of [[top,ct],[bot,cb]]){
     el.innerHTML=`<span>${c?'Nero':'Bianco'}${mode==='cpu'?(c===human?' (tu)':' (computer)'):''}</span><span class="t">${fmt(times[c])}</span>`;
     el.classList.toggle('act',run&&turn===c);
@@ -689,7 +701,7 @@ let saveTick=0;
 setInterval(()=>{
   const now=performance.now(),dt=now-lastT;lastT=now;
   if(!tctl||over||flagged!=null||moves.length<2)return;
-  const t=E.turn();times[t]-=dt;
+  const t=moves.length&1;times[t]-=dt;
   if(times[t]<=0){times[t]=0;flagged=t;sfx('flag');cancelAll();busy=false;render();return;}
   updateClocks();
   if(++saveTick%20===0)save();
@@ -757,6 +769,7 @@ function pgnSan(x){
   return r.replace(/=([RDTAC])/,(_,k)=>'='+mp[k]);
 }
 function exportPgn(){
+  if(viewing!=null)goTo(moves.length);
   const st=E.status();let res='*';
   if(flagged!=null)res=flagged?'1-0':'0-1';
   else if(st==='matto')res=E.turn()?'1-0':'0-1';
@@ -793,6 +806,7 @@ function parsePgn(text){
   return {ms,sn};
 }
 function importPgn(){
+  if(viewing!=null)goTo(moves.length);
   const err=$('pgnErr');err.textContent='';
   let r;
   try{
@@ -804,7 +818,7 @@ function importPgn(){
     E.setFen(START);E.newGame();for(const m of moves)E.make(m);
     err.textContent=e.message;return;
   }
-  cancelAll();busy=false;
+  cancelAll();busy=false;ana=null;anaMsg='';
   moves=r.ms;sans=r.sn;mode='two';orient=0;tctl=false;tcs='0';flagged=null;snaps=[];
   $('mode').value='two';$('tc').value='0';
   last=moves.length?moves[moves.length-1]:null;legal=E.legalMoves();selected=null;hint=null;over=false;
@@ -832,9 +846,11 @@ function render(){
   }
   h+=arrowSvg();
   b.innerHTML=h;
-  renderMoves();renderStatus();updateClocks();save();
-  $('undo').disabled=!moves.length||(mode==='cpu'&&busy&&false);
-  const hb=!over&&!busy&&(mode==='two'||E.turn()===human);
+  renderMoves();renderStatus();updateClocks();renderAna();save();
+  $('undo').disabled=!moves.length||viewing!=null;
+  ['nFirst','nPrev'].forEach(i=>$(i).disabled=!moves.length||viewing===0);
+  ['nNext','nLast'].forEach(i=>$(i).disabled=viewing==null);
+  const hb=!over&&!busy&&!analyzing&&viewing==null&&(mode==='two'||E.turn()===human);
   $('hintQuick').disabled=!hb;$('hintChamp').disabled=!hb;
   $('colorRow').style.display=$('levelRow').style.display=($('mode').value==='cpu')?'flex':'none';
 }
@@ -850,17 +866,124 @@ function arrowSvg(){
   return `<svg class="arrows" viewBox="0 0 8 8"><line x1="${x1}" y1="${y1}" x2="${ex}" y2="${ey}" stroke="${col}" stroke-width=".17" stroke-linecap="round"/>`+
     `<polygon fill="${col}" points="${x2},${y2} ${ex+px*.22},${ey+py*.22} ${ex-px*.22},${ey-py*.22}"/></svg>`;
 }
+const MARK=['','?!','?','??'],MCLS=['','inacc','err','blun'];
 function renderMoves(){
   let h='';
-  for(let i=0;i<sans.length;i+=2){
-    h+=`<span class="n">${i/2+1}.</span><span class="${i===sans.length-1?'cur':''}">${sans[i]}</span><span class="${i+1===sans.length-1?'cur':''}">${sans[i+1]||''}</span>`;
-  }
-  const el=$('moves');el.innerHTML=h;el.scrollTop=el.scrollHeight;
+  const cell=i=>{
+    if(i>=sans.length)return '<span></span>';
+    const c=ana?ana.cls[i]:0,cur=viewing==null?i===sans.length-1:i===viewing-1;
+    return `<span class="mv ${MCLS[c]} ${cur?(viewing==null?'cur':'vw'):''}" data-ply="${i+1}">${sans[i]}${MARK[c]}</span>`;
+  };
+  for(let i=0;i<sans.length;i+=2)h+=`<span class="n">${i/2+1}.</span>${cell(i)}${cell(i+1)}`;
+  const el=$('moves');el.innerHTML=h;
+  const cur=el.querySelector('.vw,.cur');
+  if(cur&&viewing!=null)cur.scrollIntoView({block:'nearest'});else el.scrollTop=el.scrollHeight;
 }
+$('moves').addEventListener('click',e=>{const m=e.target.closest('.mv');if(m)goTo(+m.dataset.ply);});
+
+// ---- revisione e analisi
+function goTo(k){
+  const n=moves.length;if(busy&&viewing==null&&k<n)return;
+  k=Math.max(0,Math.min(n,k));
+  const curK=viewing==null?n:viewing;
+  for(let i=curK;i<n;i++)E.make(moves[i]);
+  for(let i=n;i>k;i--)E.unmake();
+  viewing=k<n?k:null;
+  selected=null;hint=null;
+  last=k?moves[k-1]:null;
+  legal=viewing==null?E.legalMoves():[];
+  if(viewing!=null&&ana&&k>=1){
+    const i=k-1,l=ana.loss[i];
+    let t=`<b>${sans[i]}${MARK[ana.cls[i]]}</b> · valutazione ${fmtEv(ana.sr[k],k&1,k===moves.length&&ana.final==='matto')}`;
+    if(ana.cls[i]>=1&&ana.bm[i]){
+      t+=`<br>Meglio era <b>${ana.bs[i]}</b> (perdi circa ${(l/100).toFixed(1)} pedoni)`;
+      hint={from:ana.bm[i]&127,to:(ana.bm[i]>>7)&127,champ:true};
+    }
+    $('hintbox').innerHTML=t;
+  }
+  render();
+}
+function fmtEv(sc,turn,mated){
+  if(mated)return 'scacco matto';
+  return fmtScore(sc,turn);
+}
+function stopAnalysis(){cancelAll();}
+function startAnalysis(){
+  if(analyzing){stopAnalysis();anaMsg='Analisi annullata.';render();return;}
+  if(busy||viewing!=null||moves.length<2)return;
+  if(!worker){anaMsg='Analisi non disponibile in questo browser.';render();return;}
+  const n=moves.length,tok=++anaTok,st=E.status();
+  analyzing=true;ana=null;
+  const sr=new Array(n+1),bm=new Array(n+1),bs=new Array(n+1);
+  let k=0;
+  const step=()=>{
+    if(tok!==anaTok)return;
+    if(k>n){finish();return;}
+    anaMsg=`Analisi in corso… ${k}/${n}`;renderAna();
+    if(k===n&&st){sr[k]=st==='matto'?-30000:0;bm[k]=0;bs[k]='';k++;step();return;}
+    think({depth:14,time:250,full:true},r=>{
+      if(tok!==anaTok)return;
+      if(r){sr[k]=r.score;bm[k]=r.move;bs[k]=r.pv[0];}else{sr[k]=0;bm[k]=0;bs[k]='';}
+      k++;step();
+    },k);
+  };
+  const finish=()=>{
+    const cl=v=>Math.max(-1000,Math.min(1000,v));
+    const w=sr.map((x,i)=>cl(i&1?-x:x));
+    const win=cp=>50+50*(2/(1+Math.exp(-0.00368208*cp))-1);
+    const loss=[],cls=[],acc=[[],[]];
+    for(let i=0;i<n;i++){
+      const sd=i&1;
+      let l=Math.max(0,sd?w[i+1]-w[i]:w[i]-w[i+1]);
+      if(moves[i]===bm[i])l=0;
+      const d=Math.max(0,win(sd?-w[i]:w[i])-win(sd?-w[i+1]:w[i+1]));
+      acc[sd].push(Math.max(0,Math.min(100,103.1668*Math.exp(-0.04354*d)-3.1669)));
+      loss.push(l);cls.push(l>=250?3:l>=100?2:l>=50?1:0);
+    }
+    const avg=a=>a.length?Math.round(a.reduce((x,y)=>x+y,0)/a.length):0;
+    ana={sr,w,bm,bs,loss,cls,final:st,acc:[avg(acc[0]),avg(acc[1])]};
+    analyzing=false;anaMsg='';render();
+  };
+  render();step();
+}
+function renderAna(){
+  const out=$('anaOut'),btn=$('anaBtn');
+  btn.textContent=analyzing?'⏹ Annulla analisi':'🔍 Analizza partita';
+  btn.disabled=!analyzing&&(busy||moves.length<2);
+  if(analyzing){out.textContent=anaMsg;return;}
+  if(!ana){out.textContent=anaMsg||'Valuta ogni mossa, segnala imprecisioni ed errori e calcola la precisione. Clicca una mossa per rivederla.';return;}
+  const cnt=sd=>{const c=[0,0,0,0];ana.cls.forEach((x,i)=>{if((i&1)===sd)c[x]++;});return `imprecisioni ${c[1]} · errori ${c[2]} · svarioni ${c[3]}`;};
+  const n=moves.length,W=200,H=60,pts=ana.w.map((v,i)=>`${(i*W/n).toFixed(1)},${(H/2-Math.max(-500,Math.min(500,v))/500*(H/2-2)).toFixed(1)}`);
+  const pos=((viewing==null?n:viewing)*W/n).toFixed(1);
+  out.innerHTML=`Precisione: Bianco <b>${ana.acc[0]}%</b> · Nero <b>${ana.acc[1]}%</b><br>`+
+    `Bianco: ${cnt(0)}<br>Nero: ${cnt(1)}`+
+    `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" data-n="${n}"><rect width="${W}" height="${H}" fill="#2a2724"/>`+
+    `<polygon points="${pts.join(' ')} ${W},${H} 0,${H}" fill="#e9e3d6"/>`+
+    `<line x1="0" y1="${H/2}" x2="${W}" y2="${H/2}" stroke="#888" stroke-width=".5" stroke-dasharray="3 3"/>`+
+    `<line x1="${pos}" y1="0" x2="${pos}" y2="${H}" stroke="#d9a441" stroke-width="1.5"/></svg>`;
+}
+$('anaOut').addEventListener('click',e=>{
+  const sv=e.target.closest('svg');if(!sv||!ana)return;
+  const r=sv.getBoundingClientRect(),n=+sv.dataset.n;
+  goTo(Math.round((e.clientX-r.left)/r.width*n));
+});
+$('anaBtn').onclick=startAnalysis;
+$('nFirst').onclick=()=>goTo(0);
+$('nPrev').onclick=()=>goTo((viewing==null?moves.length:viewing)-1);
+$('nNext').onclick=()=>{if(viewing!=null)goTo(viewing+1);};
+$('nLast').onclick=()=>goTo(moves.length);
+document.addEventListener('keydown',e=>{
+  if(/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)||$('pgnModal').classList.contains('show'))return;
+  if(e.key==='ArrowLeft'){e.preventDefault();$('nPrev').click();}
+  else if(e.key==='ArrowRight'){e.preventDefault();$('nNext').click();}
+  else if(e.key==='Home'){e.preventDefault();goTo(0);}
+  else if(e.key==='End'){e.preventDefault();goTo(moves.length);}
+});
 const ENDMSG={stallo:'Stallo — patta',cinquanta:'Patta per la regola delle 50 mosse',ripetizione:'Patta per triplice ripetizione',materiale:'Patta per materiale insufficiente'};
 function renderStatus(){
   const s=$('status'),st=E.status(),t=E.turn();
   s.className='';
+  if(viewing!=null){s.textContent=viewing?`Revisione: dopo la mossa ${viewing} (⏭ per tornare alla partita)`:'Revisione: posizione iniziale (⏭ per tornare alla partita)';return;}
   if(flagged!=null){over=true;s.className='end';s.textContent='Tempo scaduto! Vince il '+(flagged?'Bianco':'Nero')+'.';}
   else if(st==='matto'){over=true;s.className='end';s.textContent='Scacco matto! Vince il '+(t?'Bianco':'Nero')+'.';}
   else if(st){over=true;s.className='end';s.textContent=ENDMSG[st];}
@@ -876,6 +999,7 @@ function renderStatus(){
   }
 }
 function play(m){
+  if(analyzing)stopAnalysis();ana=null;anaMsg='';
   snaps.push(times.slice());const mover=E.turn();
   const sn=E.san(m);E.make(m);moves.push(m);sans.push(sn);last=m;selected=null;hint=null;
   if(tctl&&moves.length>2)times[mover]+=inc;
@@ -905,7 +1029,7 @@ function tryMove(from,to){
 function endDrag(){if(drag&&drag.ghost)drag.ghost.remove();drag=null;}
 const boardEl=$('board');
 boardEl.addEventListener('pointerdown',e=>{
-  if(e.button!==0||over||busy||drag)return;
+  if(e.button!==0||over||busy||analyzing||viewing!=null||drag)return;
   if(mode==='cpu'&&E.turn()!==human)return;
   const sq=sqFromEvent(e); if(sq==null)return;
   if(selected!=null&&tryMove(selected,sq))return;
@@ -950,8 +1074,8 @@ function askPromo(c){
 $('promo').addEventListener('click',e=>{if(e.target.id==='promo'){$('promo').classList.remove('show');}});
 
 function undo(){
-  if(!moves.length)return;
-  cancelAll();busy=false;
+  if(!moves.length||viewing!=null)return;
+  cancelAll();busy=false;ana=null;anaMsg='';
   do{E.unmake();moves.pop();sans.pop();}while(moves.length&&mode==='cpu'&&E.turn()!==human);
   last=moves.length?moves[moves.length-1]:null;
   if(tctl){times=snaps[moves.length].slice();snaps.length=moves.length;}
@@ -964,7 +1088,7 @@ function fmtScore(sc,turn){
   const w=(turn?-sc:sc)/100;return (w>0?'+':'')+w.toFixed(2);
 }
 function askHint(champ){
-  if(busy||over)return;
+  if(busy||over||analyzing||viewing!=null)return;
   busy=true;hint=null;render();
   $('status').textContent=champ?'Analisi profonda in corso…':'Analisi rapida…';
   $('hintbox').textContent='Sto analizzando la posizione…';
