@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Scacchi</title>
+<meta name="claude:search" content="Gioco degli scacchi giocabile nel browser, anche da telefono. Si gioca contro il computer (cinque livelli, fino a Campione) o in due, con orologio, suggerimenti rapidi o da campione, annulla mossa, salvataggio automatico e importazione ed esportazione PGN. Scacchiera classica in legno con pannello laterale, simile a Lichess.">
 <style>
   :root{
     --bg:#1d1b19; --panel:#2a2724; --panel2:#34302c; --text:#ece6dc; --muted:#a39a8c;
@@ -768,6 +769,7 @@ function exportPgn(){
   t+=res+'\n';
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([t],{type:'application/x-chess-pgn'}));
   a.download='partita.pgn';document.body.appendChild(a);a.click();a.remove();
+  try{navigator.clipboard.writeText(t).then(()=>{$('hintbox').textContent='PGN copiato negli appunti.';}).catch(()=>{});}catch(_){}
 }
 function parsePgn(text){
   let t=text.replace(/\r/g,'');
