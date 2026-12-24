@@ -114,12 +114,23 @@
       <button id="undo">↶ Annulla mossa</button>
       <button id="flip">⇅ Gira</button>
     </div>
-    <button id="pgn">⬇ Esporta partita (PGN)</button>
+    <div class="row">
+      <button id="pgn">⬇ Esporta PGN</button>
+      <button id="pgnImp">⬆ Importa PGN</button>
+    </div>
     <label class="chk-line"><input type="checkbox" id="showLegal" checked> Mostra mosse legali</label>
     <label class="chk-line"><input type="checkbox" id="sound" checked> Suoni</label>
     <div id="moves"></div>
   </div>
 </div>
+<div id="pgnModal" class="modal"><div class="box" style="flex-direction:column;width:min(92vw,480px)">
+  <b>Importa una partita (PGN)</b>
+  <textarea id="pgnText" rows="9" placeholder="Incolla qui il PGN (notazione internazionale, es. 1. e4 e5 2. Nf3 Nc6) oppure carica un file…"
+    style="background:#34302c;color:#ece6dc;border:1px solid #4a443d;border-radius:8px;padding:8px;font:13px monospace;resize:vertical"></textarea>
+  <input type="file" id="pgnFile" accept=".pgn,.txt,text/plain" style="font-size:.85rem">
+  <div id="pgnErr" style="color:#ff8a65;font-size:.88rem;min-height:1.2em"></div>
+  <div class="row"><button id="pgnCancel">Annulla</button><button id="pgnGo" class="primary">Importa</button></div>
+</div></div>
 <div id="promo" class="modal"><div class="box" id="promoBox"></div></div>
 
 <script type="text/plain" id="engine">
@@ -758,6 +769,46 @@ function exportPgn(){
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([t],{type:'application/x-chess-pgn'}));
   a.download='partita.pgn';document.body.appendChild(a);a.click();a.remove();
 }
+function parsePgn(text){
+  let t=text.replace(/\r/g,'');
+  if(/\[\s*FEN\s/i.test(t))throw new Error('Le partite che partono da una posizione particolare (FEN) non sono supportate.');
+  t=t.replace(/\[[^\]]*\]/g,' ').replace(/\{[^}]*\}/g,' ').replace(/;[^\n]*/g,' ');
+  let prev;do{prev=t;t=t.replace(/\([^()]*\)/g,' ');}while(t!==prev);
+  t=t.replace(/\$\d+/g,' ').replace(/\d+\.(\.\.)?/g,' ');
+  const toks=t.split(/\s+/).filter(x=>x&&!/^(1-0|0-1|1\/2-1\/2|\*)$/.test(x));
+  const ms=[],sn=[];
+  E.setFen(START);E.newGame();
+  for(let i=0;i<toks.length;i++){
+    const norm=toks[i].replace(/[+#!?]+$/,'').replace(/0/g,'O').replace(/e\.p\./,'');
+    let found=null;
+    for(const m of E.legalMoves()){
+      const x=E.san(m);
+      if(pgnSan(x).replace(/[+#]$/,'')===norm){found=m;sn.push(x);break;}
+    }
+    if(!found)throw new Error('Mossa non valida o non riconosciuta: "'+toks[i]+'" (mossa n. '+(Math.floor(i/2)+1)+').');
+    E.make(found);ms.push(found);
+  }
+  return {ms,sn};
+}
+function importPgn(){
+  const err=$('pgnErr');err.textContent='';
+  let r;
+  try{
+    const txt=$('pgnText').value.trim();
+    if(!txt)throw new Error('Incolla un PGN o carica un file.');
+    r=parsePgn(txt);
+  }catch(e){
+    // ripristina la partita corrente
+    E.setFen(START);E.newGame();for(const m of moves)E.make(m);
+    err.textContent=e.message;return;
+  }
+  cancelAll();busy=false;
+  moves=r.ms;sans=r.sn;mode='two';orient=0;tctl=false;tcs='0';flagged=null;snaps=[];
+  $('mode').value='two';$('tc').value='0';
+  last=moves.length?moves[moves.length-1]:null;legal=E.legalMoves();selected=null;hint=null;over=false;
+  $('pgnModal').classList.remove('show');
+  render();
+}
 function pcColor(p){return p>0?0:1;}
 function render(){
   const b=$('board'); let h='';
@@ -929,6 +980,11 @@ function askHint(champ){
 $('newgame').onclick=newGame;
 $('undo').onclick=undo;
 $('pgn').onclick=exportPgn;
+$('pgnImp').onclick=()=>{$('pgnErr').textContent='';$('pgnModal').classList.add('show');};
+$('pgnCancel').onclick=()=>$('pgnModal').classList.remove('show');
+$('pgnModal').addEventListener('click',e=>{if(e.target.id==='pgnModal')$('pgnModal').classList.remove('show');});
+$('pgnGo').onclick=importPgn;
+$('pgnFile').onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{$('pgnText').value=rd.result;};rd.readAsText(f);};
 $('flip').onclick=()=>{orient^=1;render();};
 $('hintQuick').onclick=()=>askHint(false);
 $('hintChamp').onclick=()=>askHint(true);
