@@ -6,6 +6,7 @@ Gioco degli scacchi in un unico file: apri `index.html` nel browser.
 - Regole complete: arrocco, en passant, promozione, matto, stallo, patte
 - Annulla mossa, mosse legali evidenziate, cronologia in notazione italiana
 - Analisi della partita: classifica delle mosse, precisione, grafico e rigioco passo passo
+- Temi di colore, mosse animate e vista 3D inclinata
 - Orologio con tempo di gioco (da 1 a 30 minuti, con incremento)
 - Salvataggio automatico (la partita riprende alla riapertura) ed esportazione/importazione PGN
 - Suoni sintetizzati (mossa, cattura, scacco, arrocco, promozione, fine partita)
