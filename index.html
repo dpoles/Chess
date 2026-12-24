@@ -50,7 +50,8 @@ footer{margin-top:12px;color:var(--mut);font-size:11px}
 <header>
   <svg class="inv" viewBox="0 0 11 8" fill="#ff6b5b"><path d="M2 0h1v1H2zM8 0h1v1H8zM3 1h1v1H3zM7 1h1v1H7zM2 2h7v1H2zM1 3h2v1H1zM4 3h3v1H4zM8 3h2v1H8zM0 4h11v1H0zM0 5h1v1H0zM2 5h7v1H2zM10 5h1v1h-1zM0 6h1v1H0zM2 6h1v1H2zM8 6h1v1H8zM10 6h1v1h-1zM3 7h2v1H3zM6 7h2v1H6z"/></svg>
   <div><h1>FABLE <b>//</b> REGIME DESK</h1><div class="sub">regime-switching · hidden markov model · half-Kelly · long &amp; short</div></div>
-  <span class="badge">SIMULAZIONE · PAPER TRADING · DATI SINTETICI</span>
+  <span class="badge" id="badge">SIMULAZIONE · PAPER TRADING · DATI SINTETICI</span>
+  <span class="sub" id="status"></span>
   <div class="sp"></div>
   <div class="stat"><span class="sub">WIN RATE</span><b id="wr">–</b></div>
   <div class="stat"><span class="sub">SALTATI</span><b id="sk">0</b></div>
@@ -105,10 +106,11 @@ footer{margin-top:12px;color:var(--mut);font-size:11px}
 </div>
 
 <div class="ctl">
+  dati <select id="mode"><option value="sim">simulati</option><option value="live">Hyperliquid reale (sola lettura)</option></select>
   velocità <select id="spd"><option value="1000">1×</option><option value="400" selected>2.5×</option><option value="120">8×</option></select>
   <button id="pause">⏸ pausa</button><button id="reset">↻ reset</button>
 </div>
-<footer>Simulazione didattica: i prezzi sono generati da un random walk con cambi di regime nascosti. Nessun collegamento a exchange, nessun denaro reale, nessuna garanzia di rendimento. Non è consulenza finanziaria.</footer>
+<footer>Modalità simulata: i prezzi sono generati da un random walk con cambi di regime nascosti. In modalità reale vengono lette solo candele e prezzi pubblici di Hyperliquid (nessuna chiave, nessun ordine); le volatilità del modello sono calibrate sulle stesse 24h che vengono riprodotte, quindi il replay è in-sample e non è un backtest valido. Nessun denaro reale, nessuna garanzia di rendimento. Non è consulenza finanziaria.</footer>
 
 <script>
 const REG=[
@@ -123,25 +125,60 @@ const $=id=>document.getElementById(id);
 const rnd=()=>{let u=0,v=0;while(!u)u=Math.random();v=Math.random();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)};
 const pdf=(x,m,s)=>Math.exp(-.5*((x-m)/s)**2)/s;
 const pick=p=>{let r=Math.random(),a=0;for(let i=0;i<p.length;i++){a+=p[i];if(r<a)return i}return p.length-1};
-let S,sel=0,timer,paused=false;
+let S,sel=0,timer,paused=false,MODE='sim',pollT;
+const HL='https://api.hyperliquid.xyz/info';
+const hl=b=>fetch(HL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json()});
+const prec=v=>v>=1000?v.toFixed(0):v>=10?v.toFixed(2):v.toFixed(4);
+async function loadLive(){
+  S.err=null;$('status').textContent='connessione a Hyperliquid…';
+  try{
+    const start=Date.now()-24*3600e3;
+    const data=await Promise.all(ASSETS.map(n=>hl({type:'candleSnapshot',req:{coin:n,interval:'5m',startTime:start}})));
+    S.a.forEach((a,i)=>{
+      const c=data[i].filter(x=>x.T<Date.now()).map(x=>({t:x.t,c:+x.c}));
+      const rets=[];for(let k=1;k<c.length;k++)rets.push(Math.log(c[k].c/c[k-1].c));
+      const sd=Math.sqrt(rets.reduce((x,y)=>x+y*y,0)/rets.length)||.001;
+      a.R=[{mu:.6*sd,sg:.9*sd},{mu:-.6*sd,sg:.9*sd},{mu:0,sg:1.3*sd},{mu:0,sg:.35*sd}];
+      a.q=rets.map((r,k)=>({t:c[k+1].t,r,p:c[k+1].c}));
+      a.p0=a.price=c[0].c;a.lastT=c[c.length-1].t;
+    });
+    clearInterval(pollT);pollT=setInterval(poll,30000);poll();
+  }catch(e){S.err='Hyperliquid non raggiungibile ('+e.message+')';render();}
+}
+async function poll(){
+  if(MODE!=='live')return;
+  try{
+    const mids=await hl({type:'allMids'});S.a.forEach(a=>a.mid=mids[a.n]?prec(+mids[a.n]):null);
+    const start=Date.now()-20*60e3;
+    const data=await Promise.all(S.a.map(a=>hl({type:'candleSnapshot',req:{coin:a.n,interval:'5m',startTime:start}})));
+    S.a.forEach((a,i)=>{
+      data[i].filter(x=>x.T<Date.now()&&x.t>a.lastT).forEach(x=>{
+        const prev=a.q.length?a.q[a.q.length-1].p:a.price;
+        a.q.push({t:x.t,r:Math.log(+x.c/prev),p:+x.c});a.lastT=x.t;});
+    });
+    S.err=null;
+  }catch(e){S.err='errore di rete ('+e.message+')';}
+}
 
 function init(){
   S={eq:START,hist:[START],nt:0,nw:0,nl:0,sk:0,t:0,tape:[],
    a:ASSETS.map((n,i)=>({n,price:[100,50,20,25,.2,30,15][i]*(1+Math.random()*.2),
-     reg:pick([.4,.3,.2,.1]),post:[.25,.25,.25,.25],ch:0,p0:0,pos:null,pnl:0,hist:[],rh:[[],[],[],[]]}))};
+     reg:pick([.4,.3,.2,.1]),post:[.25,.25,.25,.25],ch:0,best:0,conf:.25,size:0,p0:0,pos:null,pnl:0,hist:[],rh:[[],[],[],[]]}))};
   S.a.forEach(a=>a.p0=a.price);
   $('tape').innerHTML='';
 }
 function step(){
+  if(MODE==="live"&&!S.a.some(a=>a.q&&a.q.length))return;
   S.t++;
   let skipped=0;
   S.a.forEach(a=>{
-    a.reg=pick(A[a.reg]);
-    const R=REG[a.reg], r=R.mu+R.sg*rnd();
-    a.price*=1+r; a.hist.push(a.price); if(a.hist.length>80)a.hist.shift();
+    let r;
+    if(MODE==='live'){const q=a.q.shift();if(!q)return;r=q.r;a.price=q.p;S.ts=q.t;a.reg=a.post.indexOf(Math.max(...a.post));}
+    else{a.reg=pick(A[a.reg]);const R=REG[a.reg];r=R.mu+R.sg*rnd();a.price*=1+r;}
+    a.hist.push(a.price); if(a.hist.length>80)a.hist.shift();
     a.rh[a.reg].push(r); if(a.rh[a.reg].length>40)a.rh[a.reg].shift();
     // forward filter
-    const al=REG.map((g,j)=>pdf(r,g.mu,g.sg)*A.reduce((s,row,i)=>s+a.post[i]*row[j],0));
+    const al=(a.R||REG).map((g,j)=>pdf(r,g.mu,g.sg)*A.reduce((s,row,i)=>s+a.post[i]*row[j],0));
     const z=al.reduce((x,y)=>x+y,0)||1; a.post=al.map(x=>x/z);
     a.ch=(a.price/a.p0-1);
     // close / mark open position
@@ -169,9 +206,11 @@ function step(){
   S.hist.push(S.eq); if(S.hist.length>200)S.hist.shift();
   render();
 }
+const clock=()=>{if(MODE==='live'&&S.ts){const d=new Date(S.ts);return[String(d.getHours()).padStart(2,'0'),String(d.getMinutes()).padStart(2,'0')]}
+  const m=S.t*5;return[String(Math.floor(m/60)%24).padStart(2,'0'),String(m%60).padStart(2,'0')]};
 const fmt=v=>(v>=0?'+$':'-$')+Math.abs(v).toFixed(2);
 function log(a,t,cls){
-  const m=Math.floor(S.t*5),hh=String(Math.floor(m/60)%24).padStart(2,'0'),mm=String(m%60).padStart(2,'0');
+  const [hh,mm]=clock();
   const d=document.createElement('div');d.innerHTML=`<span class="sub">${hh}:${mm}</span> ${a.n} · <span class="${cls}">${t}</span>`;
   $('tape').prepend(d);while($('tape').children.length>60)$('tape').lastChild.remove();
 }
@@ -181,13 +220,14 @@ function spark(arr,c){
   return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="${c}" stroke-width="1.6"/></svg>`;
 }
 function render(){
-  const m=S.t*5;$('clk').textContent=String(Math.floor(m/60)%24).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+  $('clk').textContent=clock().join(':');
+  if(MODE==='live'){const rem=Math.max(...S.a.map(a=>a.q?a.q.length:0));$('status').textContent=S.err?'⚠ '+S.err:rem>1?'replay ultime 24h su dati reali · '+rem+' candele rimaste':'● LIVE · segue le candele 5m chiuse';}else $('status').textContent='';
   $('eq').textContent='$'+S.eq.toFixed(2);
   const pc=(S.eq/START-1)*100;$('eqsub').textContent='da $'+START+' · '+(pc>=0?'+':'')+pc.toFixed(1)+'%';
   $('eq').style.color=pc>=0?'var(--g)':'var(--r)';
   $('nt').textContent=S.nt;$('nw').textContent=S.nw;$('nl').textContent=S.nl;$('sk').textContent=S.sk;
   $('wr').textContent=S.nt?(S.nw/S.nt*100).toFixed(1)+'%':'–';
-  $('ticker').innerHTML=S.a.map((a,i)=>`<button class="${i===sel?'sel':''}" data-i="${i}">${a.n} <span class="${a.ch>=0?'up':'dn'}">${a.ch>=0?'+':''}${(a.ch*100).toFixed(1)}%</span></button>`).join('');
+  $('ticker').innerHTML=S.a.map((a,i)=>`<button class="${i===sel?'sel':''}" data-i="${i}">${a.n}${MODE==='live'&&a.mid?' $'+a.mid:''} <span class="${a.ch>=0?'up':'dn'}">${a.ch>=0?'+':''}${(a.ch*100).toFixed(1)}%</span></button>`).join('');
   const a=S.a[sel];$('selname').textContent=a.n;
   $('post').innerHTML=REG.map((g,j)=>`<div class="bar"><span style="color:${g.c}">${g.k}</span><div class="t"><div class="f" style="width:${a.post[j]*100}%;background:${g.c}"></div><div class="th" style="left:${TH*100}%"></div></div><span>${a.post[j].toFixed(2)}</span></div>`).join('');
   const b=a.best;$('verdict').innerHTML=a.conf>=TH&&b<2?`<span class="${b?'dn':'up'}">→ ${REG[b].k} · ${b?'short':'segui il trend'}</span>`:`→ ${REG[b].k} · conf ${a.conf.toFixed(2)} < soglia, <span style="color:var(--y)">salta</span>`;
@@ -208,7 +248,13 @@ $('ticker').onclick=e=>{const b=e.target.closest('button');if(b){sel=+b.dataset.
 function start(){clearInterval(timer);timer=setInterval(()=>{if(!paused)step()},+$('spd').value)}
 $('spd').onchange=start;
 $('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'▶ riprendi':'⏸ pausa'};
-$('reset').onclick=()=>{init();render()};
+function setMode(m){
+  MODE=m;clearInterval(pollT);init();
+  $('badge').textContent=m==='live'?'PAPER TRADING · PREZZI REALI HYPERLIQUID · SOLA LETTURA · NESSUN ORDINE':'SIMULAZIONE · PAPER TRADING · DATI SINTETICI';
+  if(m==='live'){render();loadLive();}else{for(let i=0;i<30;i++)step();render();}
+}
+$('mode').onchange=e=>setMode(e.target.value);
+$('reset').onclick=()=>setMode(MODE);
 init();for(let i=0;i<30;i++)step();start();
 </script>
 </body>
