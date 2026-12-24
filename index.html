@@ -1300,11 +1300,23 @@ const GL=(function(){
     camera.lookAt(0,-.2,0);dirty=true;
   }
   function bindControls(){
-    const ptrs=new Map();let down=null,pinch=0;
+    const ptrs=new Map();let down=null,pinch=0,pd=null;
+    const canDrag=sq=>{const pc=E.pieceAt(sq);return pc&&!over&&!busy&&!analyzing&&viewing==null&&!(mode==='cpu'&&E.turn()!==human)&&pcColor(pc)===E.turn();};
+    const rayFrom=e=>{const r=canvas.getBoundingClientRect(),rc=new THREE.Raycaster();
+      rc.setFromCamera(new THREE.Vector2((e.clientX-r.left)/r.width*2-1,-((e.clientY-r.top)/r.height)*2+1),camera);return rc;};
+    const planePoint=(e,y)=>{const pt=new THREE.Vector3();return rayFrom(e).ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-y),pt)?pt:null;};
+    const squareAt=q=>{if(!q)return null;const f=Math.floor(q.x+4),rk=Math.floor(4-q.z);return(f>=0&&f<8&&rk>=0&&rk<8)?rk*16+f:null;};
+    const cancelDrag=()=>{if(pd&&pd.started)render();pd=null;};
     canvas.addEventListener('pointerdown',e=>{
       canvas.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
       down={x:e.clientX,y:e.clientY,t:performance.now(),moved:false};
-      if(ptrs.size===2){const [a,b]=[...ptrs.values()];pinch=Math.hypot(a.x-b.x,a.y-b.y);down.moved=true;}
+      if(ptrs.size===2){cancelDrag();const [a,b]=[...ptrs.values()];pinch=Math.hypot(a.x-b.x,a.y-b.y);down.moved=true;}
+      else{
+        pd=null;
+        const hits=rayFrom(e).intersectObjects(piecesG.children,true);
+        for(const h of hits){let o=h.object;while(o&&o.userData.sq==null)o=o.parent;
+          if(o){if(canDrag(o.userData.sq))pd={sq:o.userData.sq,id:e.pointerId,started:false,x:e.clientX,y:e.clientY,mesh:null};break;}}
+      }
     });
     canvas.addEventListener('pointermove',e=>{
       const pt=ptrs.get(e.pointerId);if(!pt)return;
@@ -1313,10 +1325,28 @@ const GL=(function(){
         const [a,b]=[...ptrs.values()],d=Math.hypot(a.x-b.x,a.y-b.y);
         radius=Math.max(7,Math.min(24,radius*pinch/d));pinch=d;updateCam();return;
       }
+      if(pd&&e.pointerId===pd.id){
+        if(!pd.started){
+          if(Math.hypot(e.clientX-pd.x,e.clientY-pd.y)<6)return;
+          pd.started=true;down.moved=true;selected=pd.sq;render();
+          pd.mesh=piecesG.children.find(g=>g.userData.sq===pd.sq);
+          if(!pd.mesh){pd=null;return;}
+        }
+        const q=planePoint(e,.55);
+        if(q){pd.mesh.position.set(Math.max(-3.9,Math.min(3.9,q.x)),.55,Math.max(-3.9,Math.min(3.9,q.z)));dirty=true;}
+        return;
+      }
       if(down&&!down.moved&&Math.hypot(e.clientX-down.x,e.clientY-down.y)>6)down.moved=true;
       if(down&&down.moved){theta-=dx*.008;phi=Math.max(.2,Math.min(1.45,phi-dy*.008));updateCam();}
     });
     const end=e=>{
+      if(pd&&e.pointerId===pd.id&&pd.started){
+        const d=pd;pd=null;ptrs.delete(e.pointerId);if(!ptrs.size)down=null;
+        const to=e.type==='pointerup'?squareAt(planePoint(e,.55)):null;
+        if(!(to!=null&&to!==d.sq&&tryMove(d.sq,to,true))){skipAnim=false;render();}
+        return;
+      }
+      pd=null;
       ptrs.delete(e.pointerId);
       if(e.type==='pointerup'&&down&&!down.moved&&performance.now()-down.t<600)pick(e);
       if(!ptrs.size)down=null;
@@ -1428,7 +1458,7 @@ async function enableReal(){
     if(!GL.isReady())GL.init();
     if(document.documentElement.dataset.view!=='real')return;
     glOn=true;GL.start();render();
-    $('hintbox').textContent='Vista 3D: trascina per ruotare, pizzica o usa la rotella per lo zoom, tocca per muovere.';
+    $('hintbox').textContent='Vista 3D: trascina per ruotare, pizzica o usa la rotella per lo zoom, tocca o trascina un pezzo per muovere.';
   }catch(err){
     glOn=false;prefs.view='flat';savePrefs();applyPrefs();
     $('hintbox').textContent='Impossibile caricare Three.js (serve una connessione internet o WebGL). Torno alla vista piana.';
